@@ -1,0 +1,744 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Generador Colaborativo de Quiz</title>
+    <!-- Carga de Tailwind CSS y Firebase -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+        // Importaciones de Firebase (necesarias para la ejecución en el entorno)
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, addDoc, setDoc, updateDoc, onSnapshot, collection, query, where, orderBy, limit, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        // Exponer módulos al ámbito global para ser accesibles en el script principal
+        window.firebase = {
+            initializeApp, getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged,
+            getFirestore, doc, getDoc, addDoc, setDoc, updateDoc, onSnapshot, collection, query, where, orderBy, limit, getDocs,
+            setLogLevel
+        };
+    </script>
+    <style>
+        /* Configuración de fuente y estilos base */
+        :root {
+            --primary-color: #1d4ed8;
+            --accent-color: #10b981;
+        }
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f0f9ff; /* Sky 50 */
+        }
+        .container {
+            max-width: 90%;
+            margin: auto;
+            padding: 1rem;
+        }
+        .card {
+            background-color: white;
+            padding: 1.5rem;
+            border-radius: 1rem;
+            box-shadow: 0 10px 15px rgba(0, 0, 0, 0.05);
+        }
+        .option-label {
+            transition: all 0.2s;
+            cursor: pointer;
+            user-select: none;
+        }
+        .option-label:hover:not(.disabled) {
+            background-color: #eff6ff;
+        }
+        .action-btn {
+            background-color: var(--primary-color);
+            transition: background-color 0.3s;
+        }
+        .action-btn:hover:not(:disabled) {
+            background-color: #1e40af;
+        }
+        .action-btn:disabled {
+            background-color: #9ca3af;
+            cursor: not-allowed;
+        }
+        .leaderboard-item {
+            border-left: 4px solid var(--accent-color);
+        }
+        /* Spinner CSS */
+        .spinner {
+            border: 4px solid rgba(0, 0, 0, 0.1);
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            border-left-color: #ffffff;
+            animation: spin 1s ease infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body class="min-h-screen flex items-start justify-center py-8">
+    <div class="container max-w-xl md:max-w-3xl">
+
+        <h1 class="text-3xl font-extrabold text-gray-900 text-center mb-2">
+            Generador de Quiz Colaborativo
+        </h1>
+        <p class="text-center text-md text-gray-500 mb-6">
+            Una herramienta para generar y responder quizzes en tiempo real.
+        </p>
+
+        <!-- CAMPO DE LA CLAVE API (Solo para el profesor que genera) -->
+        <div id="api-key-area" class="card space-y-4 mb-4 bg-yellow-50 border-l-4 border-yellow-500">
+            <label for="api-key-input" class="block text-sm font-medium text-gray-800">
+                **GENERADOR/PROFESOR:** Ingresa tu Clave API de Gemini.
+            </label>
+            <input type="password" id="api-key-input" placeholder="Pega aquí tu CLAVE API de Gemini..."
+                   class="w-full p-3 border border-gray-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500">
+        </div>
+
+        <!-- MODO PROFESOR (Generar y Guardar) -->
+        <div id="generator-area" class="card space-y-4 mb-8 bg-blue-50 border-t-4 border-blue-500">
+            <h2 class="text-xl font-bold text-blue-800">1. Modo Generador (Profesor)</h2>
+            <label for="topic-input" class="block text-lg font-medium text-gray-700">Tema del Quiz</label>
+            <input type="text" id="topic-input" placeholder="Ej: 'Historia Romana'" value="Inteligencia Artificial"
+                   class="w-full p-3 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500">
+            
+            <button id="generate-btn" onclick="generateQuiz()" disabled
+                    class="action-btn w-full px-8 py-3 text-lg font-semibold text-white rounded-lg shadow-md flex items-center justify-center">
+                <span id="generate-text">Cargando sistema de autenticación...</span>
+                <div id="generate-spinner" class="spinner hidden ml-3"></div>
+            </button>
+            
+            <!-- Botón para Generar Nuevo Quiz -->
+             <button id="reset-btn" onclick="resetQuiz()"
+                    class="w-full px-8 py-3 text-lg font-semibold bg-gray-500 text-white rounded-lg shadow-md hover:bg-gray-600 mt-2"
+                    >
+                Generar Nuevo Quiz
+            </button>
+
+            <!-- Mensaje de éxito simplificado (sustituye el recuadro de ID) -->
+            <div id="success-info" class="hidden p-4 bg-green-100 border-2 border-green-500 rounded-xl shadow-lg mt-4 text-center">
+                <p class="font-bold text-lg text-green-800">✅ ¡Quiz generado y GUARDADO!</p>
+                <p class="text-green-700">Los estudiantes pueden cargarlo inmediatamente con el botón "Empezar a Responder".</p>
+            </div>
+        </div>
+
+        <!-- MODO ESTUDIANTE (Cargar el último quiz) -->
+        <div id="loader-area" class="card space-y-4 mb-8 bg-indigo-50 border-t-4 border-indigo-500">
+            <h2 class="text-xl font-bold text-indigo-800">2. Modo Estudiante (Responder el Último Quiz)</h2>
+            <p class="text-gray-700">Presiona el botón para cargar automáticamente el quiz más reciente disponible.</p>
+            
+            <!-- Botón para cargar el último quiz automáticamente -->
+            <button id="load-latest-btn" onclick="loadLatestQuiz()"
+                    class="w-full px-8 py-3 text-lg font-semibold bg-indigo-600 text-white rounded-lg shadow-md hover:bg-indigo-700">
+                Empezar a Responder
+            </button>
+        </div>
+
+
+        <!-- Contenedor del Quiz (Inicialmente oculto) -->
+        <div id="quiz-area" class="hidden mt-8">
+            <h2 id="quiz-title" class="text-2xl font-bold text-gray-800 mb-6 text-center"></h2>
+            
+            <div id="quiz-container" class="card space-y-8">
+                <!-- Las preguntas se inyectarán aquí por JavaScript -->
+            </div>
+
+            <!-- Botón de Envío -->
+            <div class="text-center mt-8">
+                <button id="submit-btn" onclick="submitQuiz()"
+                        class="action-btn w-full md:w-auto px-8 py-3 text-lg font-semibold text-white rounded-lg shadow-lg hover:shadow-xl transition duration-300 transform hover:scale-105"
+                        >
+                    Terminar y Ver Ranking
+                </button>
+            </div>
+        </div>
+
+        <!-- Contenedor de Resultados/Ranking -->
+        <div id="results-area" class="card mt-10 p-6 hidden">
+            <h2 class="text-2xl font-bold text-gray-900 mb-4">Tu Resultado y Ranking</h2>
+            
+            <div id="my-score" class="p-4 bg-blue-50 rounded-lg border border-blue-200 mb-6">
+                <p class="text-lg font-semibold text-blue-700">Tu Puntuación:</p>
+                <p class="text-4xl font-extrabold text-blue-600"><span id="correct-count">0</span> / 5</p>
+            </div>
+
+            <h3 class="text-xl font-bold text-gray-700 mb-3">Tabla de Posiciones (Líderes)</h3>
+            <div id="leaderboard-container" class="space-y-2">
+                <!-- Se inyectarán los resultados de los estudiantes aquí -->
+                <p class="text-gray-500 italic">Cargando respuestas...</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- Contenedor de Mensajes Toast -->
+    <div id="toast-container" class="fixed bottom-5 left-1/2 transform -translate-x-1/2 z-50 space-y-2 w-full max-w-sm pointer-events-none">
+        <!-- Los toasts se inyectarán aquí -->
+    </div>
+
+    <script>
+        // Definiciones globales para Firebase (se inicializan en initFirebase)
+        let db;
+        let auth;
+        let userId = null; // Inicialmente null
+        let isAuthReady = false; // Bandera para indicar que la autenticación ha terminado
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        let unsubscribeLeaderboard = null; // Para detener la escucha de ranking anterior
+
+        // Variables de estado de la aplicación
+        let currentQuizQuestions = []; // Preguntas generadas o cargadas
+        let currentQuizId = null; // ID del quiz que se está respondiendo o compartiendo
+        const QUIZ_COUNT = 5;
+
+        // --- Referencias a elementos del DOM ---
+        const apiKeyInput = document.getElementById('api-key-input');
+        const topicInput = document.getElementById('topic-input');
+        const generateBtn = document.getElementById('generate-btn');
+        const generateText = document.getElementById('generate-text');
+        const generateSpinner = document.getElementById('generate-spinner');
+        const successInfo = document.getElementById('success-info'); // Nuevo elemento de éxito
+        const quizArea = document.getElementById('quiz-area');
+        const quizContainer = document.getElementById('quiz-container');
+        const resultsArea = document.getElementById('results-area');
+        const submitButton = document.getElementById('submit-btn');
+        const leaderboardContainer = document.getElementById('leaderboard-container');
+        const toastContainer = document.getElementById('toast-container');
+        const generatorArea = document.getElementById('generator-area');
+        const apiKeyArea = document.getElementById('api-key-area');
+
+
+        // --- Funciones de Utilidad y UI ---
+
+        function showMessage(text, isError = false) {
+            const toast = document.createElement('div');
+            toast.className = `p-4 rounded-lg shadow-xl text-white font-semibold transition-all duration-500 opacity-0 transform translate-y-4 text-sm break-words ${isError ? 'bg-red-600' : 'bg-blue-600'}`;
+            const duration = isError ? 8000 : 3000;
+            toast.textContent = text;
+            
+            toastContainer.prepend(toast);
+            requestAnimationFrame(() => {
+                toast.classList.remove('opacity-0', 'translate-y-4');
+                toast.classList.add('opacity-100', 'translate-y-0');
+            });
+
+            setTimeout(() => {
+                toast.classList.remove('opacity-100', 'translate-y-0');
+                toast.classList.add('opacity-0', 'translate-y-4');
+                setTimeout(() => toast.remove(), 500);
+            }, duration);
+        }
+
+        function toggleLoading(isLoading) {
+            generateBtn.disabled = isLoading || !isAuthReady;
+            if (isLoading) {
+                generateText.textContent = 'Generando y guardando preguntas...';
+                generateSpinner.classList.remove('hidden');
+                // Deshabilitar reset mientras se genera
+                document.getElementById('reset-btn').disabled = true;
+            } else if (isAuthReady) {
+                generateText.textContent = `Generar ${QUIZ_COUNT} Preguntas (con IA) y Guardar`;
+                generateSpinner.classList.add('hidden');
+                document.getElementById('reset-btn').disabled = false;
+            } else {
+                 // Si no está cargando, pero la auth aún no está lista, mantener el mensaje de carga de auth
+                 generateText.textContent = 'Cargando sistema de autenticación...';
+                 generateSpinner.classList.add('hidden');
+            }
+        }
+
+        function renderQuiz(questions, topic, isReadOnly = false) {
+            currentQuizQuestions = questions;
+            quizContainer.innerHTML = '';
+            quizArea.classList.remove('hidden');
+            resultsArea.classList.add('hidden');
+            submitButton.classList.remove('hidden');
+
+            document.getElementById('quiz-title').textContent = `Quiz: ${topic.toUpperCase()}`;
+            
+            questions.forEach((q, qIndex) => {
+                const questionElement = document.createElement('div');
+                questionElement.className = 'p-4 border border-gray-200 rounded-lg bg-white shadow-sm';
+                questionElement.innerHTML = `
+                    <p class="text-sm font-medium text-blue-600 mb-1">${q.section || 'General'}</p>
+                    <p class="text-lg font-semibold text-gray-900 mb-3">${qIndex + 1}. ${q.question}</p>
+                    <div class="space-y-2" id="options-${qIndex}">
+                        ${q.options.map((option, oIndex) => `
+                            <label class="option-label flex items-center p-3 border border-gray-300 rounded-md ${isReadOnly ? 'cursor-default' : 'hover:border-blue-400'}">
+                                <input type="radio" name="question-${qIndex}" value="${oIndex}" class="h-4 w-4 text-blue-600 focus:ring-blue-500 mr-3" ${isReadOnly ? 'disabled' : ''}>
+                                <span class="text-gray-700">${option}</span>
+                            </label>
+                        `).join('')}
+                    </div>
+                `;
+                quizContainer.appendChild(questionElement);
+            });
+            // Ocultar info de éxito
+            successInfo.classList.add('hidden');
+        }
+
+        function renderLeaderboard(responses) {
+            leaderboardContainer.innerHTML = '';
+            
+            if (responses.length === 0) {
+                leaderboardContainer.innerHTML = '<p class="text-gray-500 italic">Sé el primero en responder este quiz.</p>';
+                return;
+            }
+
+            // Ordenar por puntuación descendente
+            const sortedResponses = responses.sort((a, b) => b.score - a.score);
+
+            sortedResponses.forEach((r, index) => {
+                const isMe = r.respondentId === userId;
+                const scoreText = `${r.score} / ${QUIZ_COUNT}`;
+                
+                // Mostrar solo los primeros 8 caracteres del ID como identificador
+                const displayId = r.respondentId.substring(0, 8); 
+
+                leaderboardContainer.innerHTML += `
+                    <div class="leaderboard-item p-3 rounded-lg shadow-sm ${isMe ? 'bg-blue-100 border-blue-500 font-bold' : 'bg-white border-green-500'} flex justify-between items-center">
+                        <span class="text-gray-700">${index + 1}. Usuario ${displayId}... ${isMe ? '(TÚ)' : ''}</span>
+                        <span class="text-xl ${r.score === QUIZ_COUNT ? 'text-green-600' : 'text-gray-800'}">${scoreText}</span>
+                    </div>
+                `;
+            });
+        }
+        
+        // --- Función de Reseteo (Volver al estado inicial) ---
+        function resetQuiz() {
+            // Detener la escucha de respuestas si estaba activa
+            if (unsubscribeLeaderboard) {
+                unsubscribeLeaderboard();
+                unsubscribeLeaderboard = null;
+            }
+
+            // Resetear variables de estado
+            currentQuizQuestions = [];
+            currentQuizId = null;
+            
+            // Ocultar áreas de quiz/resultados/éxito
+            quizArea.classList.add('hidden');
+            resultsArea.classList.add('hidden');
+            successInfo.classList.add('hidden');
+            
+            // Limpiar contenedores
+            quizContainer.innerHTML = '';
+            leaderboardContainer.innerHTML = '';
+            
+            // Mostrar áreas del profesor y estudiante
+            generatorArea.classList.remove('hidden');
+            apiKeyArea.classList.remove('hidden');
+            
+            // Reiniciar inputs del profesor
+            topicInput.value = "Inteligencia Artificial";
+            toggleLoading(false); // Refrescar el estado del botón
+
+            showMessage('Aplicación reiniciada. Puedes generar un nuevo quiz.');
+        }
+
+
+        // --- Lógica de Firebase ---
+        async function initFirebase() {
+            try {
+                const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+                
+                if (!firebaseConfig || !firebaseConfig.apiKey) {
+                    throw new Error("Firebase config not available or incomplete.");
+                }
+
+                window.firebase.setLogLevel('debug');
+                const app = window.firebase.initializeApp(firebaseConfig);
+                db = window.firebase.getFirestore(app);
+                auth = window.firebase.getAuth(app);
+
+                // Autenticación usando el token o anónima
+                const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+                
+                // Esperar a que la autenticación se complete
+                await new Promise(resolve => {
+                    const unsubscribe = window.firebase.onAuthStateChanged(auth, async (user) => {
+                        if (!user) {
+                            // Intentar iniciar sesión
+                            try {
+                                if (initialAuthToken) {
+                                    await window.firebase.signInWithCustomToken(auth, initialAuthToken);
+                                } else {
+                                    await window.firebase.signInAnonymously(auth);
+                                }
+                            } catch (e) {
+                                console.error("Error signing in:", e);
+                                // Si falla, sigue de forma anónima (si no falló antes) o con ID aleatorio.
+                            }
+                        }
+                        
+                        // Después de asegurar la autenticación, obtener el usuario actual
+                        userId = auth.currentUser?.uid || crypto.randomUUID();
+                        isAuthReady = true; // La autenticación ha finalizado
+                        toggleLoading(false); // Habilitar el botón de generar y cambiar su texto
+                        unsubscribe(); 
+                        resolve();
+                    });
+                });
+            } catch (error) {
+                console.error("Firebase Initialization Error:", error);
+                // Si la inicialización falla totalmente (p.ej., config. mala), mostramos error
+                showMessage("ERROR FATAL: No se pudo inicializar Firebase. Asegúrate de que la configuración sea correcta y de estar en un entorno de servidor.", true);
+                isAuthReady = true; // Forzar a listo para que la app no se quede congelada, aunque fallará
+            }
+        }
+
+        function getQuizzesCollection() {
+            return window.firebase.collection(db, `artifacts/${appId}/public/data/quizzes`);
+        }
+        
+        function getResponsesCollection() {
+            return window.firebase.collection(db, `artifacts/${appId}/public/data/responses`);
+        }
+
+
+        // --- Lógica de la API (Generación de Quiz) ---
+
+        async function generateQuiz() {
+            if (!isAuthReady) {
+                 showMessage('El sistema de autenticación no está listo. Por favor, espera.', true);
+                 return;
+            }
+
+            const topic = topicInput.value.trim();
+            const apiKey = apiKeyInput.value.trim();
+
+            if (!apiKey) {
+                showMessage('ERROR: El Generador (Profesor) debe ingresar su CLAVE API.', true);
+                return;
+            }
+            if (!topic) {
+                showMessage('Por favor, introduce un tema para generar las preguntas.');
+                return;
+            }
+            
+            // Ocultar otras áreas de forma explícita
+            quizArea.classList.add('hidden');
+            resultsArea.classList.add('hidden');
+            successInfo.classList.add('hidden');
+            
+            toggleLoading(true);
+
+            // 1. Definir la URL de la API con la clave proporcionada por el usuario
+            const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+
+            // 2. Definir el esquema JSON
+            const responseSchema = {
+                type: "ARRAY",
+                description: `Array of ${QUIZ_COUNT} quiz questions.`,
+                items: {
+                    type: "OBJECT",
+                    properties: {
+                        "question": { "type": "STRING", description: "The quiz question." },
+                        "options": { "type": "ARRAY", "description": "Exactly four possible answers.", "items": { "type": "STRING" }},
+                        "correctAnswerIndex": { "type": "INTEGER", description: "Index of the correct option (0, 1, 2, or 3)." },
+                        "section": { "type": "STRING", description: "A one-word category for the question (e.g., 'Historia')." }
+                    },
+                    "required": ["question", "options", "correctAnswerIndex", "section"]
+                }
+            };
+            
+            // 3. Definir el prompt y la configuración
+            const systemPrompt = `Actúa como un profesor que crea exámenes de opción múltiple. Genera exactamente ${QUIZ_COUNT} preguntas de opción múltiple sobre el tema: "${topic}". Cada pregunta debe tener 4 opciones. Tu respuesta DEBE ser un array JSON que siga estrictamente el esquema proporcionado. El idioma de las preguntas debe ser español.`;
+            const userQuery = `Genera ${QUIZ_COUNT} preguntas sobre el tema: ${topic}`;
+
+            const payload = {
+                contents: [{ parts: [{ text: userQuery }] }],
+                systemInstruction: { parts: [{ text: systemPrompt }] },
+                generationConfig: {
+                    responseMimeType: "application/json",
+                    responseSchema: responseSchema,
+                    temperature: 0.5
+                }
+            };
+
+            let success = false;
+            let maxRetries = 3;
+            let generatedQuestions = null;
+
+            for (let i = 0; i < maxRetries && !success; i++) {
+                try {
+                    const response = await fetch(API_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (!response.ok) {
+                        const errorDetail = await response.text();
+                        console.error("API Response Error Body:", errorDetail);
+                        // Mostrar el error de conexión si es el primer intento
+                        if (i === 0) {
+                            showMessage("Error de Conexión (CORS): No se pudo generar el quiz. Asegúrate de que tu clave API es correcta.", true);
+                        }
+                        throw new Error(`Error HTTP! Estado: ${response.status}. Detalle: ${response.statusText}`);
+                    }
+
+                    const result = await response.json();
+                    const jsonString = result.candidates?.[0]?.content?.parts?.[0]?.text;
+
+                    if (jsonString) {
+                        const cleanJsonString = jsonString.replace(/```json\s*|```/g, '').trim();
+                        generatedQuestions = JSON.parse(cleanJsonString);
+                        success = true;
+                    } else {
+                        throw new Error("Respuesta de la API vacía o mal formada.");
+                    }
+                } catch (error) {
+                    console.error(`Intento ${i + 1} fallido:`, error);
+                    if (i < maxRetries - 1) {
+                        const delay = Math.pow(2, i) * 1000;
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                    }
+                }
+            }
+
+            if (success && generatedQuestions && generatedQuestions.length === QUIZ_COUNT) {
+                console.log("DEBUG: La IA generó preguntas exitosamente. Procediendo a guardar en Firestore.");
+                currentQuizQuestions = generatedQuestions;
+                
+                await saveQuiz(); // Autoguardar el quiz
+                
+                renderQuiz(generatedQuestions, topic, true); // Mostrar preguntas en modo lectura para el profesor
+                successInfo.classList.remove('hidden'); // Mostrar mensaje de éxito simple
+                quizArea.scrollIntoView({ behavior: 'smooth' });
+                showMessage(`Quiz de ${QUIZ_COUNT} preguntas generado exitosamente y listo para los estudiantes.`);
+            } else {
+                console.error("DEBUG: FALLA en la generación de IA o la cantidad de preguntas es incorrecta.");
+                showMessage(`Error al generar el quiz. Preguntas esperadas: ${QUIZ_COUNT}. Obtenidas: ${generatedQuestions ? generatedQuestions.length : 0}.`, true);
+            }
+            
+            toggleLoading(false);
+        }
+        
+        // --- Lógica de Guardado (Profesor - genera) ---
+        async function saveQuiz() {
+            if (currentQuizQuestions.length === 0) {
+                // No mostrar error aquí, ya se manejó en generateQuiz
+                return;
+            }
+            
+            // ** VERIFICACIÓN DE AUTENTICACIÓN AÑADIDA **
+            if (!auth.currentUser) { 
+                 console.error("Error de autenticación: Usuario no firmado al intentar guardar el quiz.");
+                 showMessage('Error: Debes estar autenticado para guardar el quiz (Verifica tus reglas de seguridad).', true);
+                 return;
+            }
+
+            try {
+                // Crear el objeto del quiz para Firestore
+                const quizData = {
+                    topic: topicInput.value.trim(),
+                    questions: currentQuizQuestions,
+                    creatorId: userId,
+                    createdAt: new Date() // Usamos la marca de tiempo para ordenar
+                };
+
+                // Guardar en la colección pública de quizzes (Firestore genera el ID)
+                const docRef = await window.firebase.addDoc(getQuizzesCollection(), quizData);
+                currentQuizId = docRef.id;
+                
+            } catch (error) {
+                console.error("DEBUG: Error CRÍTICO al guardar el quiz en Firestore:", error);
+                // ** MENSAJE DE ERROR MEJORADO **
+                showMessage(`Error al guardar el quiz. Posiblemente un error de permisos. Código: ${error.code}`, true);
+            }
+        }
+        
+        // --- Lógica de Carga (Estudiante - usa el ID para obtener preguntas) ---
+        async function _loadQuizById(loadId) {
+            if (!loadId) {
+                showMessage('Error interno: ID de quiz no proporcionado.', true);
+                return false;
+            }
+
+            // Detener la escucha anterior (si existe)
+            if (unsubscribeLeaderboard) {
+                unsubscribeLeaderboard();
+            }
+
+            try {
+                const docRef = window.firebase.doc(getQuizzesCollection(), loadId);
+                const docSnap = await window.firebase.getDoc(docRef);
+
+                if (!docSnap.exists()) {
+                    showMessage(`No se encontró un quiz con el ID: ${loadId}`, true);
+                    return false;
+                }
+
+                const quizData = docSnap.data();
+                currentQuizId = loadId; // Establecer el ID del quiz actual
+                renderQuiz(quizData.questions, quizData.topic);
+                
+                // Iniciar la escucha de respuestas para el ranking
+                listenForResponses(currentQuizId); 
+                
+                quizArea.scrollIntoView({ behavior: 'smooth' });
+                showMessage(`Quiz "${quizData.topic}" cargado exitosamente. ¡A responder!`);
+                return true;
+                
+            } catch (error) {
+                console.error("Error al cargar el quiz:", error);
+                showMessage('Error al cargar el quiz. Verifica la conexión.', true);
+                return false;
+            }
+        }
+
+        // --- Nueva función: Carga el quiz más reciente ---
+        async function loadLatestQuiz() {
+            if (!isAuthReady) {
+                showMessage('El sistema no está listo. Por favor, espera unos segundos e inténtalo de nuevo.', true);
+                return;
+            }
+            
+            try {
+                // Ocultar las áreas de generación del profesor
+                generatorArea.classList.add('hidden');
+                apiKeyArea.classList.add('hidden');
+                
+                // 1. Consultar el quiz más reciente
+                const q = window.firebase.query(
+                    getQuizzesCollection(),
+                    window.firebase.orderBy("createdAt", "desc"), // Ordenar por la marca de tiempo de creación
+                    window.firebase.limit(1)
+                );
+
+                const querySnapshot = await window.firebase.getDocs(q);
+
+                if (querySnapshot.empty) {
+                    showMessage("No se ha encontrado ningún quiz disponible. Pídele al profesor que genere uno.", true);
+                    return;
+                }
+
+                // 2. Obtener el ID del quiz más reciente
+                const latestDoc = querySnapshot.docs[0];
+                const latestQuizId = latestDoc.id;
+
+                // 3. Cargar el quiz usando el ID encontrado
+                await _loadQuizById(latestQuizId);
+
+            } catch (error) {
+                console.error("Error al buscar el último quiz:", error);
+                showMessage('Error al buscar el quiz más reciente en la base de datos.', true);
+            }
+        }
+
+
+        // --- Lógica de Envío y Evaluación (Estudiante) ---
+        async function submitQuiz() {
+            if (currentQuizId === null) {
+                showMessage('Debes cargar o generar un quiz antes de enviar.', true);
+                return;
+            }
+            
+            // ** VERIFICACIÓN DE AUTENTICACIÓN AÑADIDA **
+            if (!auth.currentUser) { 
+                 console.error("Error de autenticación: Usuario no firmado al intentar enviar la respuesta.");
+                 showMessage('Error: Debes estar autenticado para enviar tu respuesta (Verifica tus reglas de seguridad).', true);
+                 return;
+            }
+
+            let correctCount = 0;
+            const totalQuestions = currentQuizQuestions.length;
+            
+            // 1. Recorrer y evaluar respuestas (localmente para feedback visual)
+            currentQuizQuestions.forEach((q, qIndex) => {
+                const selectedOption = document.querySelector(`input[name="question-${qIndex}"]:checked`);
+                const optionsContainer = document.getElementById(`options-${qIndex}`);
+
+                // Deshabilitar y limpiar estilos
+                optionsContainer.querySelectorAll('input[type="radio"]').forEach(input => {
+                    input.disabled = true;
+                    input.closest('.option-label').classList.add('disabled');
+                    input.closest('.option-label').classList.remove('hover:border-blue-400', 'hover:bg-blue-50');
+                });
+
+                if (selectedOption) {
+                    const selectedIndex = parseInt(selectedOption.value);
+                    const isCorrect = selectedIndex === q.correctAnswerIndex;
+
+                    const selectedLabel = selectedOption.closest('.option-label');
+                    if (isCorrect) {
+                        correctCount++;
+                        selectedLabel.classList.add('border-green-500', 'bg-green-100', 'font-semibold');
+                    } else {
+                        selectedLabel.classList.add('border-red-500', 'bg-red-100', 'font-semibold');
+                        // Mostrar la respuesta correcta
+                        optionsContainer.querySelector(`input[value="${q.correctAnswerIndex}"]`).closest('.option-label').classList.add('border-green-500', 'bg-green-100');
+                    }
+                } else {
+                    // Si no respondió, solo marcar la correcta
+                    optionsContainer.querySelector(`input[value="${q.correctAnswerIndex}"]`).closest('.option-label').classList.add('border-green-500', 'bg-green-100');
+                }
+            });
+
+            // 2. Guardar el resultado en Firestore
+            try {
+                const responseData = {
+                    quizId: currentQuizId,
+                    respondentId: userId,
+                    score: correctCount,
+                    totalQuestions: totalQuestions,
+                    timestamp: new Date()
+                };
+
+                // Usamos setDoc con merge=true para que si el usuario ya respondió, se actualice su puntuación.
+                const docId = `${currentQuizId}-${userId}`; // Clave única para esta respuesta de este usuario
+                const responseRef = window.firebase.doc(getResponsesCollection(), docId);
+                await window.firebase.setDoc(responseRef, responseData, { merge: true });
+                
+                showMessage(`Puntuación ${correctCount}/${totalQuestions} guardada. Consultando ranking...`);
+
+            } catch (error) {
+                console.error("Error al guardar la respuesta:", error);
+                // ** MENSAJE DE ERROR MEJORADO **
+                showMessage(`Error al guardar tu puntuación. Posiblemente un error de permisos. Código: ${error.code}`, true);
+            }
+            
+            // 3. Mostrar la puntuación personal
+            document.getElementById('correct-count').textContent = correctCount;
+            submitButton.classList.add('hidden'); // Ocultar el botón después de enviar
+            resultsArea.scrollIntoView({ behavior: 'smooth' });
+            resultsArea.classList.remove('hidden');
+        }
+
+        // --- Escucha de Respuestas para el Ranking (Real-time) ---
+        function listenForResponses(quizId) {
+            // Detener la escucha anterior si existe
+            if (unsubscribeLeaderboard) {
+                unsubscribeLeaderboard();
+            }
+
+            // Crear una consulta para todas las respuestas de este quiz
+            const q = window.firebase.query(
+                getResponsesCollection(), 
+                window.firebase.where("quizId", "==", quizId)
+            );
+
+            // onSnapshot se mantiene activa y se actualiza cada vez que hay un cambio.
+            unsubscribeLeaderboard = window.firebase.onSnapshot(q, (querySnapshot) => {
+                const responses = [];
+                querySnapshot.forEach((doc) => {
+                    responses.push(doc.data());
+                });
+                renderLeaderboard(responses);
+            }, (error) => {
+                console.error("Error al escuchar respuestas en tiempo real:", error);
+                leaderboardContainer.innerHTML = `<p class="text-red-500 italic">Error al cargar el ranking: ${error.code}</p>`;
+            });
+        }
+
+
+        // --- Inicialización ---
+        window.onload = () => {
+             initFirebase();
+             resetQuiz(); // Resetear el estado inicial al cargar
+        };
+
+    </script>
+</body>
+</html>
